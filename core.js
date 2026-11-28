@@ -40,10 +40,18 @@ export const BUSINESS_CATEGORY_ID = "business-investments";
 
 // Вбудована категорія «Відклала»: витрати, які відкладаються. Додається, якщо її ще немає.
 export const SET_ASIDE_CATEGORY_ID = "set-aside";
+// Вбудована категорія «Погашення боргів»: віддача боргів. Окремий підсумок, не входить до «на життя».
+export const DEBT_CATEGORY_ID = "debt-repayment";
+const BUILTIN_CATEGORIES = [
+  { id: SET_ASIDE_CATEGORY_ID, name: "Відклала" },
+  { id: DEBT_CATEGORY_ID, name: "Погашення боргів" },
+];
 export function ensureBuiltinCategories(data) {
-  if (data.categories.some((c) => c.id === SET_ASIDE_CATEGORY_ID)) return data;
-  const order = Math.max(0, ...data.categories.map((c) => c.order)) + 1;
-  data.categories.push({ id: SET_ASIDE_CATEGORY_ID, name: "Відклала", image: "", order, hidden: false, createdAt: new Date().toISOString() });
+  for (const b of BUILTIN_CATEGORIES) {
+    if (data.categories.some((c) => c.id === b.id)) continue;
+    const order = Math.max(0, ...data.categories.map((c) => c.order)) + 1;
+    data.categories.push({ id: b.id, name: b.name, image: "", order, hidden: false, createdAt: new Date().toISOString() });
+  }
   return data;
 }
 
@@ -54,7 +62,7 @@ export function entriesOfMonth(entries, month) {
 // Підсумки місяця в одній валюті (за замовчуванням злоті).
 export function summarizeMonth(entries, month, currency = "PLN") {
   const byCategory = {}, incomeByCategory = {};
-  let purchases = 0, income = 0, business = 0, living = 0, saved = 0;
+  let purchases = 0, income = 0, business = 0, living = 0, saved = 0, debt = 0;
   for (const e of entriesOfMonth(entries, month).filter((x) => currencyOf(x) === currency)) {
     if (e.type === "income") {
       income += e.amountGrosz;
@@ -64,10 +72,11 @@ export function summarizeMonth(entries, month, currency = "PLN") {
       byCategory[e.categoryId] = (byCategory[e.categoryId] ?? 0) + e.amountGrosz;
       if (e.categoryId === BUSINESS_CATEGORY_ID) business += e.amountGrosz;
       else if (e.categoryId === SET_ASIDE_CATEGORY_ID) saved += e.amountGrosz;
+      else if (e.categoryId === DEBT_CATEGORY_ID) debt += e.amountGrosz;
       else living += e.amountGrosz;
     }
   }
-  return { byCategory, incomeByCategory, purchases, income, business, living, saved };
+  return { byCategory, incomeByCategory, purchases, income, business, living, saved, debt };
 }
 
 // ---------- Курси і звіт у доларах ----------
