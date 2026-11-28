@@ -89,6 +89,14 @@ input.amount{font-size:28px;font-weight:700}
 .setup{margin-top:40px;text-align:left;border-top:1px solid var(--line);padding-top:18px}
 .setup h3{margin:0 0 6px;font-size:18px}
 .setup p{color:var(--muted);font-size:14px}
+.rcard{margin-top:14px;background:var(--card);border:1px solid var(--line);border-radius:22px;overflow:hidden}
+.rcard-head{position:relative;height:110px;background:#efe9de center/cover;display:flex;align-items:flex-end;justify-content:space-between;gap:10px;padding:12px;color:#292823}
+.rcard-head.plain{background:var(--soft);color:var(--ink)}
+.rcard-head b{font-size:17px;background:rgba(255,253,249,.92);border-radius:14px;padding:6px 13px;box-shadow:0 1px 6px rgba(80,60,30,.12);color:#292823}
+.rcard-head i{font-style:normal;font-size:16px;font-weight:600;background:rgba(255,253,249,.92);color:#292823;border-radius:99px;padding:6px 13px;white-space:nowrap;box-shadow:0 1px 6px rgba(80,60,30,.12)}
+.rcard-head i.in{color:var(--green)}
+.rcard-body{padding:4px 16px 10px}
+.rcard-foot{padding:0 16px 14px}
 </style>
 </head>
 <body>
@@ -267,8 +275,18 @@ function renderReport(d) {
   const money = (g, o = {}) => C.formatMoney(g, "USD", o);
   const incomeCats = d.categories.filter(isIncomeCat).sort((a, b) => a.order - b.order);
   const expenseCats = d.categories.filter((c) => !isIncomeCat(c)).sort((a, b) => a.order - b.order);
+  // Картка «Витрати» без боргів і відкладеного: їх показано окремими картками.
+  const livingCats = expenseCats.filter((c) => c.id !== C.DEBT_CATEGORY_ID && c.id !== C.SET_ASIDE_CATEGORY_ID);
+  const pair = (orig, key) => `${line("У злотих", C.formatMoney(orig.PLN[key], "PLN", { sign: false }))}${line("У гривнях", C.formatMoney(orig.UAH[key], "UAH", { sign: false }))}`;
   const line = (name, value, cls = "") => `<div class="row"><span>${esc(name)}</span><b class="${cls}">${value}</b></div>`;
   const catLines = (list, bucket, cls = "") => list.filter((c) => bucket[c.id]).map((c) => line(c.name, money(bucket[c.id]), cls)).join("");
+  // Картка звіту: фото (необов'язково), сума за місяць у USD і рядки під нею.
+  const card = (key, title, total, cls, body) => {
+    const img = d.reportImages?.[key];
+    return `<section class="rcard"><div class="rcard-head${img ? "" : " plain"}" style="${img ? `background-image:url('${esc(C.imageUrl(img))}')` : ""}"><b>${esc(title)}</b><i class="${cls}">${money(total)}</i></div>
+      <div class="rcard-body">${body}</div>
+      ${isEditor() ? `<div class="rcard-foot"><button class="chip" data-card-img="${key}">Фото картки</button></div>` : ""}</section>`;
+  };
   const missingNames = s.missing.map((c) => (c === "UAH" ? "гривень" : "злотих")).join(" і ");
   const rateText = rates
     ? `1 USD = ${fmtRate(rates.usdUah)} грн · 1 USD = ${fmtRate(rates.usdPln)} zł`
@@ -280,23 +298,16 @@ function renderReport(d) {
   <div class="month"><div><h1>${C.monthLabel(state.month)}</h1><div class="total">${esc(rateText)}</div></div>
     <div class="arrows"><button class="iconbtn" id="prev" aria-label="Попередній місяць">‹</button><button class="iconbtn" id="next" aria-label="Наступний місяць">›</button></div></div>
   ${s.missing.length ? `<div class="note">Для ${esc(missingNames)} немає курсу на цей місяць, тому ці суми в доларах не враховано. ${isEditor() ? `<button class="chip" id="rates-open">Внести курси</button>` : ""}</div>` : ""}
-  <section class="hist"><h2>Доходи</h2>
-    ${line("Усього в USD", money(s.income), "in")}
-    ${line("У злотих", C.formatMoney(s.original.PLN.income, "PLN", { sign: false }))}
-    ${line("У гривнях", C.formatMoney(s.original.UAH.income, "UAH", { sign: false }))}
-    ${catLines(incomeCats, s.incomeByCategory)}
-  </section>
-  <section class="hist"><h2>Витрати</h2>
-    ${line("Усього в USD", money(s.purchases))}
-    ${line("У злотих", C.formatMoney(s.original.PLN.purchases, "PLN", { sign: false }))}
-    ${line("У гривнях", C.formatMoney(s.original.UAH.purchases, "UAH", { sign: false }))}
-    ${catLines(expenseCats, s.byCategory)}
-  </section>`;
+  ${card("income", "Доходи", s.income, "in", `${line("У злотих", C.formatMoney(s.original.PLN.income, "PLN", { sign: false }))}${line("У гривнях", C.formatMoney(s.original.UAH.income, "UAH", { sign: false }))}${catLines(incomeCats, s.incomeByCategory)}`)}
+  ${card("expense", "Витрати", s.purchases - s.debt - s.saved, "", `${line("У злотих", C.formatMoney(s.original.PLN.purchases - s.original.PLN.debt - s.original.PLN.saved, "PLN", { sign: false }))}${line("У гривнях", C.formatMoney(s.original.UAH.purchases - s.original.UAH.debt - s.original.UAH.saved, "UAH", { sign: false }))}${catLines(livingCats, s.byCategory)}`)}
+  ${card("debt", "Віддано боргів", s.debt, "", pair(s.original, "debt"))}
+  ${card("saved", "Відкладено", s.saved, "", pair(s.original, "saved"))}`;
 
   document.getElementById("prev").onclick = () => { state.month = C.shiftMonth(state.month, -1); render(); };
   document.getElementById("next").onclick = () => { state.month = C.shiftMonth(state.month, 1); render(); };
   document.getElementById("menu").onclick = openMenu;
   document.getElementById("rates-open")?.addEventListener("click", openRates);
+  $app.querySelectorAll("[data-card-img]").forEach((b) => (b.onclick = () => openCardImage(b.dataset.cardImg)));
   wireTabs();
 }
 
@@ -386,6 +397,33 @@ function openMenu() {
     try { await navigator.clipboard.writeText(link); alert("Посилання скопійовано"); } catch { prompt("Скопіюй посилання:", link); }
   };
   el.querySelector("#m-edit").onclick = openEditorSetup;
+}
+
+// Фото картки звіту (Доходи або Витрати). Завантаження таке саме, як у фото категорій.
+function openCardImage(key) {
+  const title = { income: "Доходи", expense: "Витрати", debt: "Віддано боргів", saved: "Відкладено" }[key];
+  const el = sheet(`<h3>Фото: ${esc(title)} ${closeBtn}</h3>
+    <label>Фото</label><div class="mrow" style="border:0"><div class="th" id="ci-th" style="background-image:url('${esc(C.imageUrl(state.data.reportImages?.[key]))}')"></div>
+      <input id="ci-file" type="file" accept="image/*" style="flex:1"></div>
+    <div class="err" id="ci-err" role="alert"></div>
+    <div class="actions"><button class="btn" id="ci-save">Зберегти</button></div>`);
+  wireClose(el);
+  const err = el.querySelector("#ci-err");
+  let photo = null;
+  el.querySelector("#ci-file").onchange = async (ev) => {
+    err.textContent = "";
+    try { photo = await compressImage(ev.target.files[0]); el.querySelector("#ci-th").style.backgroundImage = `url(data:image/jpeg;base64,${photo})`; }
+    catch (e) { photo = null; err.textContent = e.message; }
+  };
+  el.querySelector("#ci-save").onclick = async (ev) => {
+    const btn = ev.currentTarget;
+    if (!photo) { err.textContent = "Вибери фото"; return; }
+    const path = `uploads/report-${key}-${Date.now()}.jpg`;
+    btn.disabled = true; btn.textContent = "Завантажую фото…";
+    try { await C.uploadPhoto(path, photo, state.token); }
+    catch (e) { err.textContent = "Не збережено. " + e.message; btn.disabled = false; btn.textContent = "Зберегти"; return; }
+    if (await save({ kind: "setReportImage", card: key, image: path }, btn, err)) close();
+  };
 }
 
 // Курс на місяць: гривень за 1 USD (НБУ) і злотих за 1 USD (НБП). Один курс на весь місяць.

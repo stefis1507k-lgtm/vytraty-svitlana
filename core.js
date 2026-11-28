@@ -44,11 +44,13 @@ export const SET_ASIDE_CATEGORY_ID = "set-aside";
 export const DEBT_CATEGORY_ID = "debt-repayment";
 const BUILTIN_CATEGORIES = [
   { id: SET_ASIDE_CATEGORY_ID, name: "Відклала" },
-  { id: DEBT_CATEGORY_ID, name: "Погашення боргів" },
+  { id: DEBT_CATEGORY_ID, name: "Погашення боргів", image: "photos/debt.jpg" },
 ];
 export function ensureBuiltinCategories(data) {
   for (const b of BUILTIN_CATEGORIES) {
-    if (data.categories.some((c) => c.id === b.id)) continue;
+    const existing = data.categories.find((c) => c.id === b.id);
+    // Якщо фото ще не задано (наприклад, категорію створено раніше), додаємо стандартне. Власне фото не чіпаємо.
+    if (existing) { if (!existing.image && b.image) existing.image = b.image; continue; }
     const order = Math.max(0, ...data.categories.map((c) => c.order)) + 1;
     data.categories.push({ id: b.id, name: b.name, image: "", order, hidden: false, createdAt: new Date().toISOString() });
   }
@@ -105,13 +107,17 @@ export function usdOf(grosz, currency, rates) {
 
 // Звіт місяця в доларах. Записи без курсу не входять у суми в USD, їхні валюти йдуть у missing.
 export function summarizeMonthUsd(entries, month, rates) {
-  const res = { income: 0, purchases: 0, incomeByCategory: {}, byCategory: {}, missing: [], original: { PLN: { income: 0, purchases: 0 }, UAH: { income: 0, purchases: 0 } } };
+  const res = { income: 0, purchases: 0, debt: 0, saved: 0, incomeByCategory: {}, byCategory: {}, missing: [], original: { PLN: { income: 0, purchases: 0, debt: 0, saved: 0 }, UAH: { income: 0, purchases: 0, debt: 0, saved: 0 } } };
   for (const e of entriesOfMonth(entries, month)) {
     const cur = currencyOf(e), kind = e.type === "income" ? "income" : "purchases";
     res.original[cur][kind] += e.amountGrosz;
+    if (kind === "purchases" && e.categoryId === DEBT_CATEGORY_ID) res.original[cur].debt += e.amountGrosz;
+    if (kind === "purchases" && e.categoryId === SET_ASIDE_CATEGORY_ID) res.original[cur].saved += e.amountGrosz;
     const usd = usdOf(e.amountGrosz, cur, rates);
     if (usd === null) { if (!res.missing.includes(cur)) res.missing.push(cur); continue; }
     res[kind] += usd;
+    if (kind === "purchases" && e.categoryId === DEBT_CATEGORY_ID) res.debt += usd;
+    if (kind === "purchases" && e.categoryId === SET_ASIDE_CATEGORY_ID) res.saved += usd;
     const bucket = kind === "income" ? res.incomeByCategory : res.byCategory;
     if (e.categoryId) bucket[e.categoryId] = (bucket[e.categoryId] ?? 0) + usd;
   }
@@ -178,6 +184,12 @@ export function applyOp(data, op) {
       const ok = (x) => typeof x === "number" && Number.isFinite(x) && x > 0;
       if (!ok(op.usdUah) || !ok(op.usdPln)) throw new Error("Курс має бути більшим за 0");
       d.rates = { ...(d.rates ?? {}), [op.month]: { usdUah: op.usdUah, usdPln: op.usdPln, updatedAt: now } };
+      break;
+    }
+    case "setReportImage": {
+      if (!["income", "expense", "debt", "saved"].includes(op.card)) throw new Error("Невідома картка звіту");
+      if (typeof op.image !== "string" || !op.image) throw new Error("Вкажи фото");
+      d.reportImages = { ...(d.reportImages ?? {}), [op.card]: op.image };
       break;
     }
     case "saveCategory": {

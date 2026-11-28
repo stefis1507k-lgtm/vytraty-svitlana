@@ -21,3 +21,10 @@ test("погашення боргів окремим підсумком, не в
   assert.equal(s.living, 2000);
   assert.equal(s.purchases, 32000);
 });
+
+test("категорія «Погашення боргів» отримує фото, а чуже фото не перезаписує", () => {
+  const old = c.ensureBuiltinCategories({ categories: [{ id: c.DEBT_CATEGORY_ID, name: "Погашення боргів", order: 3, hidden: false, image: "" }], entries: [] });
+  assert.equal(old.categories[0].image, "photos/debt.jpg");
+  const own = c.ensureBuiltinCategories({ categories: [{ id: c.DEBT_CATEGORY_ID, name: "Погашення боргів", order: 3, hidden: false, image: "uploads/x.jpg" }], entries: [] });
+  assert.equal(own.categories[0].image, "uploads/x.jpg");
+});
