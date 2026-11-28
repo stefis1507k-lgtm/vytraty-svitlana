@@ -119,6 +119,8 @@ const fmtDay = (s) => new Date(s + "T12:00:00").toLocaleDateString("uk-UA", { da
 // Сума без валюти для полів вводу: 319,00
 const plainAmount = (g) => { const a = Math.abs(g); return `${Math.floor(a / 100)},${String(a % 100).padStart(2, "0")}`; };
 const fmtRate = (n) => String(n).replace(".", ",");
+// Дані чотирьох карток звіту для аркуша з рядками (заповнює renderReport).
+let reportView = {};
 
 // Ключ береться з посилання (#k=...) і запам'ятовується на цьому пристрої.
 function readKeyFromHash() {
@@ -280,13 +282,18 @@ function renderReport(d) {
   const pair = (orig, key) => `${line("У злотих", C.formatMoney(orig.PLN[key], "PLN", { sign: false }))}${line("У гривнях", C.formatMoney(orig.UAH[key], "UAH", { sign: false }))}`;
   const line = (name, value, cls = "") => `<div class="row"><span>${esc(name)}</span><b class="${cls}">${value}</b></div>`;
   const catLines = (list, bucket, cls = "") => list.filter((c) => bucket[c.id]).map((c) => line(c.name, money(bucket[c.id]), cls)).join("");
-  // Картка звіту: фото (необов'язково), сума за місяць у USD і рядки під нею.
-  const card = (key, title, total, cls, body) => {
-    const img = d.reportImages?.[key];
-    return `<section class="rcard"><div class="rcard-head${img ? "" : " plain"}" style="${img ? `background-image:url('${esc(C.imageUrl(img))}')` : ""}"><b>${esc(title)}</b><i class="${cls}">${money(total)}</i></div>
-      <div class="rcard-body">${body}</div>
-      ${isEditor() ? `<div class="rcard-foot"><button class="chip" data-card-img="${key}">Фото картки</button></div>` : ""}</section>`;
+  // Чотири картки: плитки з фото і сумою за місяць. Рядки відкриваються в аркуші при натисканні.
+  const parts = {
+    income: { title: "Доходи", total: s.income, cls: "in", body: `${line("У злотих", C.formatMoney(s.original.PLN.income, "PLN", { sign: false }))}${line("У гривнях", C.formatMoney(s.original.UAH.income, "UAH", { sign: false }))}${catLines(incomeCats, s.incomeByCategory)}` },
+    expense: { title: "Витрати", total: s.purchases - s.debt - s.saved, cls: "", body: `${line("У злотих", C.formatMoney(s.original.PLN.purchases - s.original.PLN.debt - s.original.PLN.saved, "PLN", { sign: false }))}${line("У гривнях", C.formatMoney(s.original.UAH.purchases - s.original.UAH.debt - s.original.UAH.saved, "UAH", { sign: false }))}${catLines(livingCats, s.byCategory)}` },
+    debt: { title: "Віддано боргів", total: s.debt, cls: "", body: pair(s.original, "debt") },
+    saved: { title: "Відкладено", total: s.saved, cls: "", body: pair(s.original, "saved") },
   };
+  reportView = Object.fromEntries(Object.entries(parts).map(([k, p]) => [k, { ...p, totalText: money(p.total) }]));
+  const tiles = Object.entries(reportView).map(([k, p]) => {
+    const img = d.reportImages?.[k];
+    return `<button class="cat ${img ? "" : "plain"}" data-rcard="${k}" style="background-image:url('${esc(C.imageUrl(img))}')"><span><span style="position:static;display:block"><b>${esc(p.title)}</b></span><i class="${p.cls}">${p.totalText}</i></span></button>`;
+  }).join("");
   const missingNames = s.missing.map((c) => (c === "UAH" ? "гривень" : "злотих")).join(" і ");
   const rateText = rates
     ? `1 USD = ${fmtRate(rates.usdUah)} грн · 1 USD = ${fmtRate(rates.usdPln)} zł`
@@ -298,16 +305,13 @@ function renderReport(d) {
   <div class="month"><div><h1>${C.monthLabel(state.month)}</h1><div class="total">${esc(rateText)}</div></div>
     <div class="arrows"><button class="iconbtn" id="prev" aria-label="Попередній місяць">‹</button><button class="iconbtn" id="next" aria-label="Наступний місяць">›</button></div></div>
   ${s.missing.length ? `<div class="note">Для ${esc(missingNames)} немає курсу на цей місяць, тому ці суми в доларах не враховано. ${isEditor() ? `<button class="chip" id="rates-open">Внести курси</button>` : ""}</div>` : ""}
-  ${card("income", "Доходи", s.income, "in", `${line("У злотих", C.formatMoney(s.original.PLN.income, "PLN", { sign: false }))}${line("У гривнях", C.formatMoney(s.original.UAH.income, "UAH", { sign: false }))}${catLines(incomeCats, s.incomeByCategory)}`)}
-  ${card("expense", "Витрати", s.purchases - s.debt - s.saved, "", `${line("У злотих", C.formatMoney(s.original.PLN.purchases - s.original.PLN.debt - s.original.PLN.saved, "PLN", { sign: false }))}${line("У гривнях", C.formatMoney(s.original.UAH.purchases - s.original.UAH.debt - s.original.UAH.saved, "UAH", { sign: false }))}${catLines(livingCats, s.byCategory)}`)}
-  ${card("debt", "Віддано боргів", s.debt, "", pair(s.original, "debt"))}
-  ${card("saved", "Відкладено", s.saved, "", pair(s.original, "saved"))}`;
+  <section class="cats">${tiles}</section>`;
 
   document.getElementById("prev").onclick = () => { state.month = C.shiftMonth(state.month, -1); render(); };
   document.getElementById("next").onclick = () => { state.month = C.shiftMonth(state.month, 1); render(); };
   document.getElementById("menu").onclick = openMenu;
   document.getElementById("rates-open")?.addEventListener("click", openRates);
-  $app.querySelectorAll("[data-card-img]").forEach((b) => (b.onclick = () => openCardImage(b.dataset.cardImg)));
+  $app.querySelectorAll("[data-rcard]").forEach((b) => (b.onclick = () => openReportCard(b.dataset.rcard)));
   wireTabs();
 }
 
@@ -399,7 +403,19 @@ function openMenu() {
   el.querySelector("#m-edit").onclick = openEditorSetup;
 }
 
-// Фото картки звіту (Доходи або Витрати). Завантаження таке саме, як у фото категорій.
+// Аркуш картки звіту: сума і рядки, які раніше були видні на сторінці.
+function openReportCard(key) {
+  const p = reportView[key];
+  if (!p) return;
+  const el = sheet(`<h3>${esc(p.title)} ${closeBtn}</h3>
+    <div class="total" style="margin:0 0 8px">Сума за місяць: <b style="font-size:20px;color:var(--ink)">${esc(p.totalText)}</b></div>
+    <section class="hist" style="margin-top:0">${p.body}</section>
+    ${isEditor() ? `<div class="actions"><button class="btn ghost" id="rc-photo">Фото картки</button></div>` : ""}`);
+  wireClose(el);
+  el.querySelector("#rc-photo")?.addEventListener("click", () => openCardImage(key));
+}
+
+// Фото картки звіту (Доходи, Витрати, Віддано боргів або Відкладено). Завантаження таке саме, як у фото категорій.
 function openCardImage(key) {
   const title = { income: "Доходи", expense: "Витрати", debt: "Віддано боргів", saved: "Відкладено" }[key];
   const el = sheet(`<h3>Фото: ${esc(title)} ${closeBtn}</h3>
