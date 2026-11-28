@@ -16,4 +16,13 @@ export const seedData = {
     { id: "income-ai-projects", name: "АІ-проєкти", kind: "income", image: "photos/income-ai-projects.jpg", order: 10, hidden: false, createdAt: T },
   ],
   entries: [],
+  rates: {},
+};
+
+// Офіційні курси на перше число місяця (один курс на місяць для звіту в USD).
+// usdUah — НБУ: гривень за 1 USD. usdPln — НБП (таблиця A): злотих за 1 USD.
+// Якщо місяця немає в даних, застосунок бере курс звідси. Нові курси вносяться в застосунку.
+export const officialRates = {
+  "2026-10": { usdUah: 44.6819, usdPln: 3.8762, source: "НБУ 01.10.2026; НБП 01.10.2026" },
+  "2026-11": { usdUah: 45.5293, usdPln: 3.9251, source: "НБУ 01.11.2026; НБП 30.10.2026 (01.11 — неділя, останній робочий день)" },
 };

@@ -13,16 +13,26 @@ export function toGrosz(value) {
   return g;
 }
 
-export function formatPln(grosz, { sign = true } = {}) {
+// Валюти застосунку. Суми зберігаються цілими числами в мінімальних одиницях (гроші, копійки, центи).
+// Поле amountGrosz у записі — це сума в мінімальних одиницях валюти запису.
+export const CURRENCIES = { PLN: { symbol: "zł" }, UAH: { symbol: "грн" }, USD: { symbol: "USD" } };
+// Запис без поля currency — це злоті: старі записи не змінюються.
+export const currencyOf = (e) => (e.currency === "UAH" ? "UAH" : "PLN");
+
+export function formatMoney(grosz, currency = "PLN", { sign = true } = {}) {
   const s = !sign ? "" : grosz > 0 ? "+" : grosz < 0 ? "−" : "";
   const abs = Math.abs(grosz);
   const zl = String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
-  return `${s}${zl},${String(abs % 100).padStart(2, "0")} zł`;
+  return `${s}${zl},${String(abs % 100).padStart(2, "0")} ${CURRENCIES[currency].symbol}`;
 }
 
-// Залишок на початок задається окремо (поле openingGrosz у даних) і не рахується ні як дохід, ні як витрата.
-export function calculateBalance(entries, openingGrosz = 0) {
-  return openingGrosz + entries.reduce((t, e) => t + (e.type === "income" ? e.amountGrosz : -e.amountGrosz), 0);
+export function formatPln(grosz, opts) {
+  return formatMoney(grosz, "PLN", opts);
+}
+
+// Залишок на початок задається окремо (поля openingGrosz і openingUah у даних) і не рахується ні як дохід, ні як витрата.
+export function calculateBalance(entries, openingGrosz = 0, currency = "PLN") {
+  return openingGrosz + entries.filter((e) => currencyOf(e) === currency).reduce((t, e) => t + (e.type === "income" ? e.amountGrosz : -e.amountGrosz), 0);
 }
 
 // Категорія, витрати на яку — «на бізнес». Решта витрат — «на життя».
@@ -41,10 +51,11 @@ export function entriesOfMonth(entries, month) {
   return entries.filter((e) => e.date.startsWith(month));
 }
 
-export function summarizeMonth(entries, month) {
+// Підсумки місяця в одній валюті (за замовчуванням злоті).
+export function summarizeMonth(entries, month, currency = "PLN") {
   const byCategory = {}, incomeByCategory = {};
   let purchases = 0, income = 0, business = 0, living = 0, saved = 0;
-  for (const e of entriesOfMonth(entries, month)) {
+  for (const e of entriesOfMonth(entries, month).filter((x) => currencyOf(x) === currency)) {
     if (e.type === "income") {
       income += e.amountGrosz;
       if (e.categoryId) incomeByCategory[e.categoryId] = (incomeByCategory[e.categoryId] ?? 0) + e.amountGrosz;
@@ -57,6 +68,45 @@ export function summarizeMonth(entries, month) {
     }
   }
   return { byCategory, incomeByCategory, purchases, income, business, living, saved };
+}
+
+// ---------- Курси і звіт у доларах ----------
+// Курс на місяць: usdUah — гривень за 1 USD (НБУ), usdPln — злотих за 1 USD (НБП), на перше число місяця.
+// Один курс на весь місяць. Старі звіти не змінюються, коли курс рухається далі.
+export const RATE_KEY = { UAH: "usdUah", PLN: "usdPln" };
+
+export function parseRate(value) {
+  const s = String(value).trim().replace(/\s/g, "").replace(",", ".");
+  if (!/^\d+(\.\d{1,4})?$/.test(s)) throw new Error("Некоректний курс");
+  const n = Number(s);
+  if (!(n > 0)) throw new Error("Курс має бути більшим за 0");
+  return n;
+}
+
+// Курс на місяць: спершу з даних трекера, інакше з вбудованої таблиці офіційних курсів (fallback).
+export function ratesFor(data, month, fallback = {}) {
+  return data.rates?.[month] ?? fallback[month] ?? null;
+}
+
+// Сума запису в USD (цілі центи). null — для цієї валюти немає курсу.
+export function usdOf(grosz, currency, rates) {
+  const r = rates?.[RATE_KEY[currency]];
+  return r ? Math.round(grosz / r) : null;
+}
+
+// Звіт місяця в доларах. Записи без курсу не входять у суми в USD, їхні валюти йдуть у missing.
+export function summarizeMonthUsd(entries, month, rates) {
+  const res = { income: 0, purchases: 0, incomeByCategory: {}, byCategory: {}, missing: [], original: { PLN: { income: 0, purchases: 0 }, UAH: { income: 0, purchases: 0 } } };
+  for (const e of entriesOfMonth(entries, month)) {
+    const cur = currencyOf(e), kind = e.type === "income" ? "income" : "purchases";
+    res.original[cur][kind] += e.amountGrosz;
+    const usd = usdOf(e.amountGrosz, cur, rates);
+    if (usd === null) { if (!res.missing.includes(cur)) res.missing.push(cur); continue; }
+    res[kind] += usd;
+    const bucket = kind === "income" ? res.incomeByCategory : res.byCategory;
+    if (e.categoryId) bucket[e.categoryId] = (bucket[e.categoryId] ?? 0) + usd;
+  }
+  return res;
 }
 
 // Видимі на головному екрані: не приховані + приховані, що мають закупи в цьому місяці.
@@ -83,6 +133,7 @@ export function validateEntry(input, categories) {
   if (input.type !== "income" && input.type !== "purchase") throw new Error("Невідомий тип запису");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) throw new Error("Вкажи дату");
   if (!Number.isInteger(input.amountGrosz) || input.amountGrosz <= 0) throw new Error("Сума має бути більшою за 0");
+  if (input.currency !== undefined && input.currency !== "PLN" && input.currency !== "UAH") throw new Error("Невідома валюта");
   const known = categories.some((c) => c.id === input.categoryId);
   if (input.type === "purchase" && !known) throw new Error("Обери категорію");
   if (input.type === "income" && input.categoryId && !known) throw new Error("Невідоме джерело доходу");
@@ -94,14 +145,14 @@ export function applyOp(data, op) {
   switch (op.kind) {
     case "addEntry": {
       validateEntry(op.entry, d.categories);
-      d.entries.push({ ...op.entry, categoryId: op.entry.categoryId ?? null, createdAt: now, updatedAt: now });
+      d.entries.push({ ...op.entry, currency: currencyOf(op.entry), categoryId: op.entry.categoryId ?? null, createdAt: now, updatedAt: now });
       break;
     }
     case "updateEntry": {
       const i = d.entries.findIndex((e) => e.id === op.entry.id);
       if (i < 0) throw new Error("Запис уже видалено");
       validateEntry(op.entry, d.categories);
-      d.entries[i] = { ...d.entries[i], ...op.entry, categoryId: op.entry.categoryId ?? null, updatedAt: now };
+      d.entries[i] = { ...d.entries[i], ...op.entry, currency: currencyOf(op.entry.currency ? op.entry : d.entries[i]), categoryId: op.entry.categoryId ?? null, updatedAt: now };
       break;
     }
     case "deleteEntry":
@@ -109,7 +160,15 @@ export function applyOp(data, op) {
       break;
     case "setOpening": {
       if (!Number.isInteger(op.grosz)) throw new Error("Некоректна сума залишку");
-      d.openingGrosz = op.grosz;
+      if (op.currency === "UAH") d.openingUah = op.grosz;
+      else d.openingGrosz = op.grosz;
+      break;
+    }
+    case "setRates": {
+      if (!/^\d{4}-\d{2}$/.test(op.month ?? "")) throw new Error("Некоректний місяць");
+      const ok = (x) => typeof x === "number" && Number.isFinite(x) && x > 0;
+      if (!ok(op.usdUah) || !ok(op.usdPln)) throw new Error("Курс має бути більшим за 0");
+      d.rates = { ...(d.rates ?? {}), [op.month]: { usdUah: op.usdUah, usdPln: op.usdPln, updatedAt: now } };
       break;
     }
     case "saveCategory": {

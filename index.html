@@ -48,6 +48,7 @@ button{cursor:pointer}
 .seg{display:flex;gap:6px;margin:0 0 12px;background:var(--soft);border-radius:99px;padding:4px}
 .seg button{flex:1;border:0;background:none;border-radius:99px;padding:9px 0;font-size:15px;color:var(--muted)}
 .seg button.on{background:var(--card);color:var(--ink);font-weight:600;box-shadow:0 1px 4px rgba(80,60,30,.12)}
+.seg.tabs{margin-bottom:10px}
 .hist{margin-top:22px;background:var(--card);border-radius:20px;padding:16px 18px;border:1px solid var(--line)}
 .hist h2{margin:0 0 6px;font-size:18px;display:flex;justify-content:space-between;align-items:center}
 .chip{border:0;background:var(--soft);border-radius:99px;padding:4px 10px;font-size:13px}
@@ -95,7 +96,7 @@ input.amount{font-size:28px;font-weight:700}
 <div id="layer"></div>
 <script type="module">
 import * as C from "./core.js";
-import { seedData } from "./seed-data.js";
+import { seedData, officialRates } from "./seed-data.js";
 
 const LS = { key: "tz_key", token: "tz_token", cache: "tz_cache" };
 const ls = {
@@ -107,6 +108,9 @@ const $app = document.getElementById("app"), $layer = document.getElementById("l
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const fmtDay = (s) => new Date(s + "T12:00:00").toLocaleDateString("uk-UA", { day: "numeric", month: "long", weekday: "short" });
+// Сума без валюти для полів вводу: 319,00
+const plainAmount = (g) => { const a = Math.abs(g); return `${Math.floor(a / 100)},${String(a % 100).padStart(2, "0")}`; };
+const fmtRate = (n) => String(n).replace(".", ",");
 
 // Ключ береться з посилання (#k=...) і запам'ятовується на цьому пристрої.
 function readKeyFromHash() {
@@ -122,11 +126,14 @@ const state = {
   month: today().slice(0, 7),
   filter: null,
   view: "home",
+  tab: "pln", // "pln" — злоті, "uah" — гривні, "report" — звіт у доларах
   status: "", statusErr: false,
 };
 const isEditor = () => Boolean(state.token);
 const catById = (id) => state.data.categories.find((c) => c.id === id);
 const isIncomeCat = (c) => c.kind === "income";
+// Валюта поточної вкладки (звіт працює з доларами, а суми рахуються в злотих за замовчуванням).
+const curOf = () => (state.tab === "uah" ? "UAH" : "PLN");
 
 function setStatus(text, err = false) { state.status = text; state.statusErr = err; const el = document.getElementById("status"); if (el) { el.textContent = text; el.className = "status" + (err ? " err" : ""); } }
 
@@ -197,14 +204,26 @@ function showLinkOnce(key) {
   };
 }
 
+// Перемикач вкладок: Злоті, Гривні, Звіт у USD.
+function tabsHtml() {
+  const tabs = [["pln", "Злоті"], ["uah", "Гривні"], ["report", "Звіт, USD"]];
+  return `<div class="seg tabs" role="tablist">${tabs.map(([k, t]) => `<button role="tab" data-tab="${k}" class="${state.tab === k ? "on" : ""}" aria-selected="${state.tab === k}">${t}</button>`).join("")}</div>`;
+}
+function wireTabs() {
+  $app.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { state.tab = b.dataset.tab; state.filter = null; state.view = "home"; render(); }));
+}
+
 function render() {
   const d = C.ensureBuiltinCategories(state.data);
-  const balance = C.calculateBalance(d.entries, d.openingGrosz ?? 0);
-  const sum = C.summarizeMonth(d.entries, state.month);
+  if (state.tab === "report") return renderReport(d);
+  const cur = curOf();
+  const openingKey = cur === "UAH" ? "openingUah" : "openingGrosz";
+  const balance = C.calculateBalance(d.entries, d[openingKey] ?? 0, cur);
+  const sum = C.summarizeMonth(d.entries, state.month, cur);
   const incomeView = state.view === "income";
   const byCat = incomeView ? sum.incomeByCategory : sum.byCategory;
   const cats = C.categoriesForMonth(d.categories.filter((c) => isIncomeCat(c) === incomeView), byCat);
-  let list = C.entriesOfMonth(d.entries, state.month).filter((e) => !incomeView || e.type === "income");
+  let list = C.entriesOfMonth(d.entries, state.month).filter((e) => C.currencyOf(e) === cur && (!incomeView || e.type === "income"));
   if (state.filter) list = list.filter((e) => e.categoryId === state.filter);
   list.sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   let lastDay = "", rows = "";
@@ -212,18 +231,19 @@ function render() {
     if (e.date !== lastDay) { rows += `<div class="day">${esc(fmtDay(e.date))}</div>`; lastDay = e.date; }
     const title = catById(e.categoryId)?.name ?? (e.type === "income" ? "Отримала гроші" : "Витрати");
     rows += `<button class="row" data-entry="${esc(e.id)}" ${isEditor() ? "" : "disabled"}><span>${esc(title)}${e.note ? `<small>${esc(e.note)}</small>` : ""}</span>
-      <b class="${e.type === "income" ? "in" : ""}">${e.type === "income" ? "+" : "−"}${C.formatPln(e.amountGrosz, { sign: false })}</b></button>`;
+      <b class="${e.type === "income" ? "in" : ""}">${e.type === "income" ? "+" : "−"}${C.formatMoney(e.amountGrosz, cur, { sign: false })}</b></button>`;
   }
   const filterName = state.filter ? catById(state.filter)?.name : "";
   $app.innerHTML = `
-  <section class="hero ${balance < 0 ? "neg" : ""}"><button class="iconbtn menu-btn" id="menu" aria-label="Меню">•••</button><div><p>${balance < 0 ? "Мій залишок · витратила більше, ніж отримала" : "Мій залишок"}</p><strong>${C.formatPln(balance)}</strong></div></section>
+  ${tabsHtml()}
+  <section class="hero ${balance < 0 ? "neg" : ""}"><button class="iconbtn menu-btn" id="menu" aria-label="Меню">•••</button><div><p>${balance < 0 ? "Мій залишок · витратила більше, ніж отримала" : "Мій залишок"}</p><strong>${C.formatMoney(balance, cur)}</strong></div></section>
   <div id="status" class="status${state.statusErr ? " err" : ""}">${esc(state.status)}</div>
   <div class="seg"><button data-view="home" class="${incomeView ? "" : "on"}">Витрати</button><button data-view="income" class="${incomeView ? "on" : ""}">ДОХОДИ</button></div>
-  <div class="month"><div><h1>${C.monthLabel(state.month)}</h1><div class="total">${incomeView ? "Доходи за місяць" : "Витрати за місяць"}<b>${C.formatPln(incomeView ? sum.income : sum.purchases, { sign: false })}</b></div></div>
+  <div class="month"><div><h1>${C.monthLabel(state.month)}</h1><div class="total">${incomeView ? "Доходи за місяць" : "Витрати за місяць"}<b>${C.formatMoney(incomeView ? sum.income : sum.purchases, cur, { sign: false })}</b></div></div>
     <div class="arrows"><button class="iconbtn" id="prev" aria-label="Попередній місяць">‹</button><button class="iconbtn" id="next" aria-label="Наступний місяць">›</button></div></div>
-  ${incomeView ? "" : `<div class="total">на життя <b style="font-size:16px">${C.formatPln(sum.living, { sign: false })}</b> · на бізнес <b style="font-size:16px">${C.formatPln(sum.business, { sign: false })}</b> · відклала <b style="font-size:16px">${C.formatPln(sum.saved, { sign: false })}</b></div>`}
+  ${incomeView ? "" : `<div class="total">на життя <b style="font-size:16px">${C.formatMoney(sum.living, cur, { sign: false })}</b> · на бізнес <b style="font-size:16px">${C.formatMoney(sum.business, cur, { sign: false })}</b> · відклала <b style="font-size:16px">${C.formatMoney(sum.saved, cur, { sign: false })}</b></div>`}
   <section class="cats">${cats.map((c) => `<button class="cat ${state.filter === c.id ? "on" : ""} ${c.image ? "" : "plain"}" data-cat="${esc(c.id)}" style="background-image:url('${esc(C.imageUrl(c.image))}')">
-    <span><span style="position:static;display:block"><b>${esc(c.name)}</b>${c.hidden ? `<div class="hid">прихована</div>` : ""}</span><i>${C.formatPln(byCat[c.id] ?? 0, { sign: false })}</i></span></button>`).join("")}</section>
+    <span><span style="position:static;display:block"><b>${esc(c.name)}</b>${c.hidden ? `<div class="hid">прихована</div>` : ""}</span><i>${C.formatMoney(byCat[c.id] ?? 0, cur, { sign: false })}</i></span></button>`).join("")}</section>
   <section class="hist"><h2>Історія ${state.filter ? `<button class="chip" id="unfilter">${esc(filterName)} ✕</button>` : ""}</h2>
     ${rows || `<div class="empty">За цей місяць записів немає</div>`}</section>
   ${isEditor() ? `<button class="fab" id="add" aria-label="Новий запис"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path d="M13 3v20M3 13h20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>` : ""}`;
@@ -233,9 +253,51 @@ function render() {
   document.getElementById("menu").onclick = openMenu;
   document.getElementById("unfilter")?.addEventListener("click", () => { state.filter = null; render(); });
   $app.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => { state.view = b.dataset.view; state.filter = null; render(); }));
-  document.getElementById("add")?.addEventListener("click", incomeView ? () => openEntryForm({ type: "income" }) : openAddChoice);
+  document.getElementById("add")?.addEventListener("click", incomeView ? () => openEntryForm({ type: "income", currency: cur }) : openAddChoice);
   $app.querySelectorAll("[data-cat]").forEach((b) => (b.onclick = () => { state.filter = state.filter === b.dataset.cat ? null : b.dataset.cat; render(); document.querySelector(".hist").scrollIntoView({ behavior: "smooth" }); }));
   $app.querySelectorAll("[data-entry]").forEach((b) => (b.onclick = () => isEditor() && openEntryForm(d.entries.find((e) => e.id === b.dataset.entry))));
+  wireTabs();
+}
+
+// ---------- Звіт у доларах ----------
+function renderReport(d) {
+  const rates = C.ratesFor(d, state.month, officialRates);
+  const s = C.summarizeMonthUsd(d.entries, state.month, rates);
+  const diff = s.income - s.purchases;
+  const money = (g, o = {}) => C.formatMoney(g, "USD", o);
+  const incomeCats = d.categories.filter(isIncomeCat).sort((a, b) => a.order - b.order);
+  const expenseCats = d.categories.filter((c) => !isIncomeCat(c)).sort((a, b) => a.order - b.order);
+  const line = (name, value, cls = "") => `<div class="row"><span>${esc(name)}</span><b class="${cls}">${value}</b></div>`;
+  const catLines = (list, bucket, cls = "") => list.filter((c) => bucket[c.id]).map((c) => line(c.name, money(bucket[c.id]), cls)).join("");
+  const missingNames = s.missing.map((c) => (c === "UAH" ? "гривень" : "злотих")).join(" і ");
+  const rateText = rates
+    ? `1 USD = ${fmtRate(rates.usdUah)} грн · 1 USD = ${fmtRate(rates.usdPln)} zł`
+    : "Курсу на цей місяць ще немає";
+  $app.innerHTML = `
+  ${tabsHtml()}
+  <section class="hero ${diff < 0 ? "neg" : ""}"><button class="iconbtn menu-btn" id="menu" aria-label="Меню">•••</button><div><p>Звіт у доларах · різниця за місяць</p><strong>${money(diff)}</strong></div></section>
+  <div id="status" class="status${state.statusErr ? " err" : ""}">${esc(state.status)}</div>
+  <div class="month"><div><h1>${C.monthLabel(state.month)}</h1><div class="total">${esc(rateText)}</div></div>
+    <div class="arrows"><button class="iconbtn" id="prev" aria-label="Попередній місяць">‹</button><button class="iconbtn" id="next" aria-label="Наступний місяць">›</button></div></div>
+  ${s.missing.length ? `<div class="note">Для ${esc(missingNames)} немає курсу на цей місяць, тому ці суми в доларах не враховано. ${isEditor() ? `<button class="chip" id="rates-open">Внести курси</button>` : ""}</div>` : ""}
+  <section class="hist"><h2>Доходи</h2>
+    ${line("Усього в USD", money(s.income), "in")}
+    ${line("У злотих", C.formatMoney(s.original.PLN.income, "PLN", { sign: false }))}
+    ${line("У гривнях", C.formatMoney(s.original.UAH.income, "UAH", { sign: false }))}
+    ${catLines(incomeCats, s.incomeByCategory)}
+  </section>
+  <section class="hist"><h2>Витрати</h2>
+    ${line("Усього в USD", money(s.purchases))}
+    ${line("У злотих", C.formatMoney(s.original.PLN.purchases, "PLN", { sign: false }))}
+    ${line("У гривнях", C.formatMoney(s.original.UAH.purchases, "UAH", { sign: false }))}
+    ${catLines(expenseCats, s.byCategory)}
+  </section>`;
+
+  document.getElementById("prev").onclick = () => { state.month = C.shiftMonth(state.month, -1); render(); };
+  document.getElementById("next").onclick = () => { state.month = C.shiftMonth(state.month, 1); render(); };
+  document.getElementById("menu").onclick = openMenu;
+  document.getElementById("rates-open")?.addEventListener("click", openRates);
+  wireTabs();
 }
 
 // ---------- Аркуші ----------
@@ -266,15 +328,18 @@ function openAddChoice() {
     <button class="big" data-t="income">💶 Отримала гроші<small>Аня переказала або дала гроші</small></button>
     <button class="big" data-t="purchase">🛒 Витрати<small>Що купила і на яку суму</small></button>`);
   wireClose(el);
-  el.querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => openEntryForm({ type: b.dataset.t })));
+  el.querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => openEntryForm({ type: b.dataset.t, currency: curOf() })));
 }
 
+// Запис належить валюті: старі записи без поля currency — злоті. Нові беруть валюту поточної вкладки.
 function openEntryForm(entry) {
   const isNew = !entry.id;
+  const cur = C.currencyOf(entry);
+  const sym = C.CURRENCIES[cur].symbol;
   let type = entry.type, catId = entry.categoryId ?? null;
   const visibleCats = state.data.categories.filter((c) => isIncomeCat(c) === (type === "income") && (!c.hidden || c.id === catId)).sort((a, b) => a.order - b.order);
-  const el = sheet(`<h3>${type === "income" ? "Отримала гроші" : "Витрати"} ${closeBtn}</h3>
-    <label for="f-amount">Сума, zł</label><input id="f-amount" class="amount" inputmode="decimal" placeholder="0,00" value="${entry.amountGrosz ? C.formatPln(entry.amountGrosz, { sign: false }).replace(/\s|zł/g, "").replace(/ /g, "") : ""}">
+  const el = sheet(`<h3>${type === "income" ? "Отримала гроші" : "Витрати"}, ${sym} ${closeBtn}</h3>
+    <label for="f-amount">Сума, ${sym}</label><input id="f-amount" class="amount" inputmode="decimal" placeholder="0,00" value="${entry.amountGrosz ? plainAmount(entry.amountGrosz) : ""}">
     ${visibleCats.length ? `<label>${type === "income" ? "Джерело (не обов'язково)" : "Категорія"}</label><div class="picks">${visibleCats.map((c) => `<button data-c="${esc(c.id)}" class="${c.id === catId ? "on" : ""}">${esc(c.name)}</button>`).join("")}</div>` : ""}
     <label for="f-date">Дата</label><input id="f-date" type="date" value="${esc(entry.date ?? today())}">
     <label for="f-note">Примітка (не обов'язково)</label><input id="f-note" value="${esc(entry.note ?? "")}" placeholder="${type === "income" ? "Напр.: Аня скинула на карту" : "Напр.: Lidl"}">
@@ -288,11 +353,11 @@ function openEntryForm(entry) {
     let amountGrosz;
     try { amountGrosz = C.toGrosz(el.querySelector("#f-amount").value); } catch (e) { err.textContent = e.message; return; }
     if (type === "purchase" && !catId) { err.textContent = "Обери категорію"; return; }
-    const data = { id: entry.id ?? C.newId(), type, amountGrosz, date: el.querySelector("#f-date").value, categoryId: catId, note: el.querySelector("#f-note").value.trim() };
+    const data = { id: entry.id ?? C.newId(), type, amountGrosz, currency: cur, date: el.querySelector("#f-date").value, categoryId: catId, note: el.querySelector("#f-note").value.trim() };
     if (await save({ kind: isNew ? "addEntry" : "updateEntry", entry: data }, ev.currentTarget, err)) close();
   };
   el.querySelector("#f-del")?.addEventListener("click", () => {
-    const what = `${type === "income" ? "Отримала гроші" : catById(catId)?.name ?? "Витрати"}, ${C.formatPln(entry.amountGrosz, { sign: false })}, ${fmtDay(entry.date)}`;
+    const what = `${type === "income" ? "Отримала гроші" : catById(catId)?.name ?? "Витрати"}, ${C.formatMoney(entry.amountGrosz, cur, { sign: false })}, ${fmtDay(entry.date)}`;
     const c = sheet(`<h3>Видалити запис?</h3><p>${esc(what)}</p><p class="note">Видалений запис не повернути.</p><div class="err" id="d-err"></div>
       <div class="actions"><button class="btn ghost" id="d-no">Скасувати</button><button class="btn danger" id="d-yes">Так, видалити</button></div>`);
     c.querySelector("#d-no").onclick = () => openEntryForm(entry);
@@ -304,14 +369,18 @@ function openMenu() {
   const el = sheet(`<h3>Меню ${closeBtn}</h3><div class="menu">
     <button id="m-reload">🔄 Оновити дані</button>
     ${isEditor() ? `<button id="m-cats">🗂 Керувати категоріями</button>` : ""}
-    ${isEditor() ? `<button id="m-opening">💰 Залишок на початок</button>` : ""}
+    ${isEditor() ? `<button id="m-rates">💱 Курси на місяць</button>` : ""}
+    ${isEditor() ? `<button id="m-opening">💰 Залишок на початок, zł</button>` : ""}
+    ${isEditor() ? `<button id="m-opening-uah">💰 Залишок на початок, грн</button>` : ""}
     <button id="m-share">🔗 Скопіювати посилання для перегляду</button>
     <button id="m-edit">${isEditor() ? "🔓 Керування увімкнено на цьому телефоні" : "🔒 Увімкнути керування"}</button>
     </div><p class="note">Посилання для перегляду відкриває всі записи. Надсилай його лише Ані й Міші.</p>`);
   wireClose(el);
   el.querySelector("#m-reload").onclick = () => { close(); load(); };
   el.querySelector("#m-cats")?.addEventListener("click", openCategories);
-  el.querySelector("#m-opening")?.addEventListener("click", openOpeningBalance);
+  el.querySelector("#m-rates")?.addEventListener("click", openRates);
+  el.querySelector("#m-opening")?.addEventListener("click", () => openOpeningBalance("PLN"));
+  el.querySelector("#m-opening-uah")?.addEventListener("click", () => openOpeningBalance("UAH"));
   el.querySelector("#m-share").onclick = async () => {
     const link = `${location.origin}${location.pathname}#k=${state.key}`;
     try { await navigator.clipboard.writeText(link); alert("Посилання скопійовано"); } catch { prompt("Скопіюй посилання:", link); }
@@ -319,12 +388,33 @@ function openMenu() {
   el.querySelector("#m-edit").onclick = openEditorSetup;
 }
 
-// Залишок на початок: сума, з якої ти почала облік. Додається до загального залишку.
-function openOpeningBalance() {
-  const current = state.data.openingGrosz ?? 0;
-  const el = sheet(`<h3>Залишок на початок ${closeBtn}</h3>
-    <p class="note">Скільки грошей було на початку обліку. Цю суму буде додано до загального залишку, але не до доходів і витрат за місяць.</p>
-    <label for="o-amount">Сума, zł</label><input id="o-amount" class="amount" inputmode="decimal" placeholder="0,00" value="${current ? C.formatPln(current, { sign: false }).replace(/\s|zł/g, "") : ""}">
+// Курс на місяць: гривень за 1 USD (НБУ) і злотих за 1 USD (НБП). Один курс на весь місяць.
+function openRates() {
+  const cur = C.ratesFor(state.data, state.month, officialRates) ?? {};
+  const el = sheet(`<h3>Курси, ${esc(C.monthLabel(state.month))} ${closeBtn}</h3>
+    <p class="note">Один курс на весь місяць, на перше число. Гривня за курсом НБУ, злотий за курсом НБП (таблиця A). Точність до дня не потрібна.</p>
+    <label for="r-uah">Гривень за 1 USD (НБУ)</label><input id="r-uah" class="amount" inputmode="decimal" placeholder="0,0000" value="${cur.usdUah ? fmtRate(cur.usdUah) : ""}">
+    <label for="r-pln">Злотих за 1 USD (НБП)</label><input id="r-pln" class="amount" inputmode="decimal" placeholder="0,0000" value="${cur.usdPln ? fmtRate(cur.usdPln) : ""}">
+    <div class="err" id="r-err" role="alert"></div>
+    <div class="actions"><button class="btn" id="r-save">Зберегти</button></div>`);
+  wireClose(el);
+  const err = el.querySelector("#r-err");
+  el.querySelector("#r-save").onclick = async (ev) => {
+    let usdUah, usdPln;
+    try { usdUah = C.parseRate(el.querySelector("#r-uah").value); usdPln = C.parseRate(el.querySelector("#r-pln").value); }
+    catch (e) { err.textContent = e.message; return; }
+    if (await save({ kind: "setRates", month: state.month, usdUah, usdPln }, ev.currentTarget, err)) close();
+  };
+}
+
+// Залишок на початок для окремої валюти: додається до залишку вкладки, але не до доходів і витрат місяця.
+function openOpeningBalance(cur = "PLN") {
+  const key = cur === "UAH" ? "openingUah" : "openingGrosz";
+  const sym = C.CURRENCIES[cur].symbol;
+  const current = state.data[key] ?? 0;
+  const el = sheet(`<h3>Залишок на початок, ${sym} ${closeBtn}</h3>
+    <p class="note">Скільки грошей було на початку обліку в ${cur === "UAH" ? "гривнях" : "злотих"}. Цю суму буде додано до залишку, але не до доходів і витрат за місяць.</p>
+    <label for="o-amount">Сума, ${sym}</label><input id="o-amount" class="amount" inputmode="decimal" placeholder="0,00" value="${current ? plainAmount(current) : ""}">
     <div class="err" id="o-err" role="alert"></div>
     <div class="actions"><button class="btn" id="o-save">Зберегти</button></div>`);
   wireClose(el);
@@ -332,7 +422,7 @@ function openOpeningBalance() {
   el.querySelector("#o-save").onclick = async (ev) => {
     let grosz;
     try { grosz = C.toGrosz(el.querySelector("#o-amount").value); } catch (e) { err.textContent = e.message; return; }
-    if (await save({ kind: "setOpening", grosz }, ev.currentTarget, err)) close();
+    if (await save({ kind: "setOpening", grosz, currency: cur }, ev.currentTarget, err)) close();
   };
 }
 
